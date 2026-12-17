@@ -1,0 +1,300 @@
+name: Build Verity APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+      - name: Write project files
+        run: |
+          true
+          cat > settings.gradle.kts <<'EOF_VERITY'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "VerityKeyboard"
+          include(":app")
+          EOF_VERITY
+          true
+          cat > build.gradle.kts <<'EOF_VERITY'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF_VERITY
+          mkdir -p app
+          cat > app/build.gradle.kts <<'EOF_VERITY'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.verity.keyboard"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.verity.keyboard"
+                  minSdk = 24
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              buildTypes { release { isMinifyEnabled = false } }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          EOF_VERITY
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'EOF_VERITY'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application android:label="Verity Keyboard" android:allowBackup="true">
+                  <activity android:name=".MainActivity" android:exported="true"
+                      android:theme="@android:style/Theme.Translucent.NoTitleBar">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <service android:name=".VerityIME" android:exported="true"
+                      android:label="Verity Keyboard"
+                      android:permission="android.permission.BIND_INPUT_METHOD">
+                      <intent-filter>
+                          <action android:name="android.view.InputMethod" />
+                      </intent-filter>
+                      <meta-data android:name="android.view.im" android:resource="@xml/method" />
+                  </service>
+              </application>
+          </manifest>
+          EOF_VERITY
+          mkdir -p app/src/main/res/xml
+          cat > app/src/main/res/xml/method.xml <<'EOF_VERITY'
+          <?xml version="1.0" encoding="utf-8"?>
+          <input-method xmlns:android="http://schemas.android.com/apk/res/android" />
+          EOF_VERITY
+          mkdir -p app/src/main/java/com/verity/keyboard
+          cat > app/src/main/java/com/verity/keyboard/MainActivity.kt <<'EOF_VERITY'
+          package com.verity.keyboard
+
+          import android.app.Activity
+          import android.content.Intent
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.view.inputmethod.InputMethodManager
+
+          class MainActivity : Activity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
+                  (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker()
+                  finish()
+              }
+          }
+          EOF_VERITY
+          mkdir -p app/src/main/java/com/verity/keyboard
+          cat > app/src/main/java/com/verity/keyboard/VerityIME.kt <<'EOF_VERITY'
+          package com.verity.keyboard
+
+          import android.graphics.Typeface
+          import android.graphics.drawable.GradientDrawable
+          import android.graphics.drawable.StateListDrawable
+          import android.inputmethodservice.InputMethodService
+          import android.os.Handler
+          import android.os.Looper
+          import android.text.InputType
+          import android.view.Gravity
+          import android.view.HapticFeedbackConstants
+          import android.view.KeyEvent
+          import android.view.MotionEvent
+          import android.view.View
+          import android.view.inputmethod.EditorInfo
+          import android.widget.LinearLayout
+          import android.widget.TextView
+
+          class VerityIME : InputMethodService() {
+
+              // ---- Verity palette: ink black, dried-blood crimson, aged paper ----
+              private val BG = 0xFF0B0708.toInt()
+              private val KEY = 0xFF1A1112.toInt()
+              private val KEY_EDGE = 0xFF3A1218.toInt()
+              private val CRIMSON = 0xFF8E1328.toInt()
+              private val CRIMSON_LIGHT = 0xFFB3243C.toInt()
+              private val PAPER = 0xFFEDE3D0.toInt()
+
+              private val EN = listOf("qwertyuiop", "asdfghjkl", "zxcvbnm")
+              private val RU = listOf("йцукенгшщзхъ", "фывапролджэ", "ячсмитьбю")
+              private val SYM = listOf("1234567890", "@#$%&-+()/", "*\"':;!?_=")
+
+              private val handler = Handler(Looper.getMainLooper())
+              private lateinit var root: LinearLayout
+              private var letters = 0      // 0 = EN, 1 = RU
+              private var symbols = false
+              private var shift = 0        // 0 off, 1 once, 2 caps lock
+              private var lastShiftTap = 0L
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+              override fun onCreateInputView(): View {
+                  root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setBackgroundColor(BG)
+                      setPadding(dp(4), dp(2), dp(4), dp(8))
+                  }
+                  render()
+                  return root
+              }
+
+              override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
+                  super.onStartInputView(info, restarting)
+                  val caps = currentInputConnection?.getCursorCapsMode(info?.inputType ?: 0) ?: 0
+                  shift = if (caps != 0) 1 else 0
+                  if (info != null && (info.inputType and InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_NUMBER) symbols = true
+                  if (::root.isInitialized) render()
+              }
+
+              // ---------------- rendering ----------------
+              private fun render() {
+                  root.removeAllViews()
+
+                  root.addView(TextView(this).apply {
+                      text = "V  E  R  I  T  Y"
+                      gravity = Gravity.CENTER
+                      textSize = 9f
+                      typeface = Typeface.SERIF
+                      setTextColor(CRIMSON_LIGHT)
+                      letterSpacing = 0.1f
+                      layoutParams = LinearLayout.LayoutParams(-1, dp(16))
+                  })
+                  root.addView(View(this).apply {
+                      setBackgroundColor(CRIMSON)
+                      layoutParams = LinearLayout.LayoutParams(-1, dp(1)).apply { setMargins(dp(40), 0, dp(40), dp(4)) }
+                  })
+
+                  val rows = if (symbols) SYM else if (letters == 0) EN else RU
+
+                  // row 1, row 2
+                  for (i in 0..1) root.addView(row(rows[i].map { letterKey(it) }))
+
+                  // row 3: shift + letters + backspace
+                  val r3 = mutableListOf<View>()
+                  if (!symbols) {
+                      r3 += key(if (shift == 2) "⇪" else "⇧", 1.5f, accent = shift > 0) { onShift() }
+                  }
+                  r3 += rows[2].map { letterKey(it) }
+                  r3 += key("⌫", 1.5f, repeat = true) { backspace() }
+                  root.addView(row(r3))
+
+                  // bottom row
+                  val bottom = listOf(
+                      key(if (symbols) (if (letters == 0) "ABC" else "АБВ") else "?123", 1.4f) { symbols = !symbols; render() },
+                      key("🌐", 1.1f) { letters = 1 - letters; symbols = false; render() },
+                      key(",", 1f) { commit(",") },
+                      key(if (letters == 0) "Verity" else "Верити", 4.5f) { commit(" ") },
+                      key(".", 1f) { commit(".") },
+                      key("⏎", 1.5f, accent = true) { enter() }
+                  )
+                  root.addView(row(bottom))
+              }
+
+              private fun row(views: List<View>) = LinearLayout(this).apply {
+                  orientation = LinearLayout.HORIZONTAL
+                  layoutParams = LinearLayout.LayoutParams(-1, -2)
+                  views.forEach { addView(it) }
+              }
+
+              private fun letterKey(c: Char): View {
+                  val label = if (!symbols && shift > 0) c.uppercase() else c.toString()
+                  return key(label, 1f) {
+                      commit(label)
+                      if (shift == 1) { shift = 0; render() }
+                  }
+              }
+
+              private fun bg(accent: Boolean): StateListDrawable {
+                  fun shape(fill: Int, edge: Int) = GradientDrawable().apply {
+                      cornerRadius = dp(8).toFloat()
+                      setColor(fill)
+                      setStroke(dp(1), edge)
+                  }
+                  return StateListDrawable().apply {
+                      addState(intArrayOf(android.R.attr.state_pressed), shape(CRIMSON_LIGHT, PAPER))
+                      addState(intArrayOf(), if (accent) shape(CRIMSON, CRIMSON_LIGHT) else shape(KEY, KEY_EDGE))
+                  }
+              }
+
+              private fun key(label: String, weight: Float, accent: Boolean = false,
+                              repeat: Boolean = false, action: () -> Unit): View {
+                  val tv = TextView(this).apply {
+                      text = label
+                      gravity = Gravity.CENTER
+                      textSize = if (label.length > 2) 14f else 20f
+                      typeface = Typeface.SERIF
+                      setTextColor(PAPER)
+                      background = bg(accent)
+                      layoutParams = LinearLayout.LayoutParams(0, dp(46), weight).apply {
+                          setMargins(dp(3), dp(4), dp(3), dp(4))
+                      }
+                  }
+                  val repeater = object : Runnable {
+                      override fun run() { action(); handler.postDelayed(this, 45) }
+                  }
+                  tv.setOnTouchListener { v, e ->
+                      when (e.actionMasked) {
+                          MotionEvent.ACTION_DOWN -> {
+                              v.isPressed = true
+                              v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                              action()
+                              if (repeat) handler.postDelayed(repeater, 400)
+                          }
+                          MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                              v.isPressed = false
+                              handler.removeCallbacks(repeater)
+                          }
+                      }
+                      true
+                  }
+                  return tv
+              }
+
+              // ---------------- input actions ----------------
+              private fun commit(s: String) { currentInputConnection?.commitText(s, 1) }
+
+              private fun backspace() {
+                  val ic = currentInputConnection ?: return
+                  val sel = ic.getSelectedText(0)
+                  if (sel.isNullOrEmpty()) ic.deleteSurroundingText(1, 0) else ic.commitText("", 1)
+              }
+
+              private fun onShift() {
+                  val now = System.currentTimeMillis()
+                  shift = if (now - lastShiftTap < 350) 2 else if (shift == 0) 1 else 0
+                  lastShiftTap = now
+                  render()
+              }
+
+              private fun enter() {
+                  val ic = currentInputConnection ?: return
+                  val info = currentInputEditorInfo
+                  val action = (info?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION
+                  val multiline = ((info?.inputType ?: 0) and InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0
+                  val noAction = ((info?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
+                  if (multiline || noAction || action == EditorInfo.IME_ACTION_NONE || action == EditorInfo.IME_ACTION_UNSPECIFIED) {
+                      ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+                      ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+                  } else ic.performEditorAction(action)
+              }
+          }
+          EOF_VERITY
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Verity-APK
+          path: app/build/outputs/apk/debug/*.apk
+          
