@@ -102,6 +102,11 @@ jobs:
           cat > app/src/main/java/com/verity/keyboard/VerityIME.kt <<'EOF_VERITY'
           package com.verity.keyboard
 
+          import android.content.Context
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Paint
+          import android.graphics.RectF
           import android.graphics.Typeface
           import android.graphics.drawable.GradientDrawable
           import android.graphics.drawable.StateListDrawable
@@ -118,15 +123,30 @@ jobs:
           import android.widget.LinearLayout
           import android.widget.TextView
 
+          class SmileView(ctx: Context) : View(ctx) {
+              private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK }
+              override fun onDraw(c: Canvas) {
+                  val h = height.toFloat()
+                  val cx = width / 2f
+                  val cy = h / 2f
+                  p.style = Paint.Style.FILL
+                  c.drawOval(RectF(cx - h * 0.27f, cy - h * 0.28f, cx - h * 0.13f, cy - h * 0.02f), p)
+                  c.drawOval(RectF(cx + h * 0.13f, cy - h * 0.28f, cx + h * 0.27f, cy - h * 0.02f), p)
+                  p.style = Paint.Style.STROKE
+                  p.strokeWidth = h * 0.07f
+                  p.strokeCap = Paint.Cap.ROUND
+                  c.drawArc(RectF(cx - h * 0.34f, cy - h * 0.30f, cx + h * 0.34f, cy + h * 0.22f), 25f, 130f, false, p)
+              }
+          }
+
           class VerityIME : InputMethodService() {
 
-              // ---- Verity palette: ink black, dried-blood crimson, aged paper ----
-              private val BG = 0xFF0B0708.toInt()
-              private val KEY = 0xFF1A1112.toInt()
-              private val KEY_EDGE = 0xFF3A1218.toInt()
-              private val CRIMSON = 0xFF8E1328.toInt()
-              private val CRIMSON_LIGHT = 0xFFB3243C.toInt()
-              private val PAPER = 0xFFEDE3D0.toInt()
+              // ---- Verity: yellow smiley blob on Minecraft grass ----
+              private val GRASS = 0xFF3E7A26.toInt()
+              private val YELLOW = 0xFFFFE91F.toInt()
+              private val YELLOW_DARK = 0xFFFFB800.toInt()
+              private val PRESSED = 0xFFFFFFFF.toInt()
+              private val BLACK = 0xFF101010.toInt()
 
               private val EN = listOf("qwertyuiop", "asdfghjkl", "zxcvbnm")
               private val RU = listOf("йцукенгшщзхъ", "фывапролджэ", "ячсмитьбю")
@@ -134,9 +154,9 @@ jobs:
 
               private val handler = Handler(Looper.getMainLooper())
               private lateinit var root: LinearLayout
-              private var letters = 0      // 0 = EN, 1 = RU
+              private var letters = 0
               private var symbols = false
-              private var shift = 0        // 0 off, 1 once, 2 caps lock
+              private var shift = 0
               private var lastShiftTap = 0L
 
               private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -144,7 +164,7 @@ jobs:
               override fun onCreateInputView(): View {
                   root = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
-                      setBackgroundColor(BG)
+                      setBackgroundColor(GRASS)
                       setPadding(dp(4), dp(2), dp(4), dp(8))
                   }
                   render()
@@ -159,44 +179,33 @@ jobs:
                   if (::root.isInitialized) render()
               }
 
-              // ---------------- rendering ----------------
               private fun render() {
                   root.removeAllViews()
 
                   root.addView(TextView(this).apply {
-                      text = "V  E  R  I  T  Y"
+                      text = if (letters == 0) "Verity :)" else "Верити :)"
                       gravity = Gravity.CENTER
-                      textSize = 9f
-                      typeface = Typeface.SERIF
-                      setTextColor(CRIMSON_LIGHT)
-                      letterSpacing = 0.1f
-                      layoutParams = LinearLayout.LayoutParams(-1, dp(16))
-                  })
-                  root.addView(View(this).apply {
-                      setBackgroundColor(CRIMSON)
-                      layoutParams = LinearLayout.LayoutParams(-1, dp(1)).apply { setMargins(dp(40), 0, dp(40), dp(4)) }
+                      textSize = 11f
+                      typeface = Typeface.DEFAULT_BOLD
+                      setTextColor(YELLOW)
+                      layoutParams = LinearLayout.LayoutParams(-1, dp(18))
                   })
 
                   val rows = if (symbols) SYM else if (letters == 0) EN else RU
 
-                  // row 1, row 2
                   for (i in 0..1) root.addView(row(rows[i].map { letterKey(it) }))
 
-                  // row 3: shift + letters + backspace
                   val r3 = mutableListOf<View>()
-                  if (!symbols) {
-                      r3 += key(if (shift == 2) "⇪" else "⇧", 1.5f, accent = shift > 0) { onShift() }
-                  }
+                  if (!symbols) r3 += key(if (shift == 2) "⇪" else "⇧", 1.5f, accent = shift > 0) { onShift() }
                   r3 += rows[2].map { letterKey(it) }
                   r3 += key("⌫", 1.5f, repeat = true) { backspace() }
                   root.addView(row(r3))
 
-                  // bottom row
                   val bottom = listOf(
                       key(if (symbols) (if (letters == 0) "ABC" else "АБВ") else "?123", 1.4f) { symbols = !symbols; render() },
                       key("🌐", 1.1f) { letters = 1 - letters; symbols = false; render() },
                       key(",", 1f) { commit(",") },
-                      key(if (letters == 0) "Verity" else "Верити", 4.5f) { commit(" ") },
+                      smileKey(4.5f) { commit(" ") },
                       key(".", 1f) { commit(".") },
                       key("⏎", 1.5f, accent = true) { enter() }
                   )
@@ -218,14 +227,39 @@ jobs:
               }
 
               private fun bg(accent: Boolean): StateListDrawable {
-                  fun shape(fill: Int, edge: Int) = GradientDrawable().apply {
-                      cornerRadius = dp(8).toFloat()
+                  fun shape(fill: Int) = GradientDrawable().apply {
+                      cornerRadius = dp(16).toFloat()
                       setColor(fill)
-                      setStroke(dp(1), edge)
+                      setStroke(dp(2), BLACK)
                   }
                   return StateListDrawable().apply {
-                      addState(intArrayOf(android.R.attr.state_pressed), shape(CRIMSON_LIGHT, PAPER))
-                      addState(intArrayOf(), if (accent) shape(CRIMSON, CRIMSON_LIGHT) else shape(KEY, KEY_EDGE))
+                      addState(intArrayOf(android.R.attr.state_pressed), shape(PRESSED))
+                      addState(intArrayOf(), shape(if (accent) YELLOW_DARK else YELLOW))
+                  }
+              }
+
+              private fun params(weight: Float) = LinearLayout.LayoutParams(0, dp(48), weight).apply {
+                  setMargins(dp(3), dp(4), dp(3), dp(4))
+              }
+
+              private fun attachTouch(v: View, repeat: Boolean, action: () -> Unit) {
+                  val repeater = object : Runnable {
+                      override fun run() { action(); handler.postDelayed(this, 45) }
+                  }
+                  v.setOnTouchListener { view, e ->
+                      when (e.actionMasked) {
+                          MotionEvent.ACTION_DOWN -> {
+                              view.isPressed = true
+                              view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                              action()
+                              if (repeat) handler.postDelayed(repeater, 400)
+                          }
+                          MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                              view.isPressed = false
+                              handler.removeCallbacks(repeater)
+                          }
+                      }
+                      true
                   }
               }
 
@@ -234,36 +268,25 @@ jobs:
                   val tv = TextView(this).apply {
                       text = label
                       gravity = Gravity.CENTER
-                      textSize = if (label.length > 2) 14f else 20f
-                      typeface = Typeface.SERIF
-                      setTextColor(PAPER)
+                      textSize = if (label.length > 2) 14f else 21f
+                      typeface = Typeface.DEFAULT_BOLD
+                      setTextColor(BLACK)
                       background = bg(accent)
-                      layoutParams = LinearLayout.LayoutParams(0, dp(46), weight).apply {
-                          setMargins(dp(3), dp(4), dp(3), dp(4))
-                      }
+                      layoutParams = params(weight)
                   }
-                  val repeater = object : Runnable {
-                      override fun run() { action(); handler.postDelayed(this, 45) }
-                  }
-                  tv.setOnTouchListener { v, e ->
-                      when (e.actionMasked) {
-                          MotionEvent.ACTION_DOWN -> {
-                              v.isPressed = true
-                              v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                              action()
-                              if (repeat) handler.postDelayed(repeater, 400)
-                          }
-                          MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                              v.isPressed = false
-                              handler.removeCallbacks(repeater)
-                          }
-                      }
-                      true
-                  }
+                  attachTouch(tv, repeat, action)
                   return tv
               }
 
-              // ---------------- input actions ----------------
+              private fun smileKey(weight: Float, action: () -> Unit): View {
+                  val v = SmileView(this).apply {
+                      background = bg(false)
+                      layoutParams = params(weight)
+                  }
+                  attachTouch(v, false, action)
+                  return v
+              }
+
               private fun commit(s: String) { currentInputConnection?.commitText(s, 1) }
 
               private fun backspace() {
