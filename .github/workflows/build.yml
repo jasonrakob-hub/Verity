@@ -99,10 +99,22 @@ jobs:
           }
           EOF_VERITY
           mkdir -p app/src/main/java/com/verity/keyboard
+          cat > app/src/main/java/com/verity/keyboard/Words.kt <<'EOF_VERITY'
+          package com.verity.keyboard
+
+          object Words {
+              val EN: List<String> = ("the be to of and a in that have it for not on with he as you do at this but his by from they we say her she or an will my one all would there their what so up out if about who get which go me when make can like time no just him know take people into year your good some could them see other than then now look only come its over think also back after use two how our work first well way even new want because any these give day most us is are was were been has had did said very much here where why again going really right still hello hi hey thanks thank please sorry yes okay ok love today tomorrow tonight morning night friend home phone message call send tell need feel life great little never always something nothing everything someone family happy sure maybe later soon already let try keep more many before through long own old big small find place same another while last too each does done being those might must should however actually probably definitely between without myself yourself together important different welcome awesome beautiful").split(" ")
+
+              val RU: List<String> = ("и в не на я что он с это как но она мы они вы его ее то все так по за из у к же бы от для о ты да только мне было вот еще нет уже когда есть если или ни быть был до вас нам вам их меня тебя тебе себя будет можно надо очень там тут здесь сейчас потом тоже ну чтобы который какой такой этот этого этой мой твой наш ваш один два три время человек дело жизнь день рука работа слово место лицо друг глаз вопрос дом сторона страна мир случай голова ребенок сила конец вид система часть город работать говорить знать хотеть сказать видеть идти мочь думать делать стать жить любить смотреть привет здравствуйте спасибо пожалуйста извини извините хорошо плохо отлично нормально сегодня завтра вчера утро вечер ночь утром вечером давай давайте позвони позвонить напиши написать приходи придешь буду будешь будем сделать сделаю сделал купить дорогой дорогая любимая любимый красивый красивая большой маленький новый старый первый последний другой каждый всегда никогда иногда конечно возможно наверное почему потому зачем куда откуда сколько где кто чей через после перед между около чуть почти просто совсем вместе дальше скоро домой дома работе школе магазин магазине телефон сообщение сообщения фото видео игра игры деньги минут минуту час часа неделю месяц год года лет люди друзья семья мама папа брат сестра сын дочь жена муж").split(" ")
+          }
+          EOF_VERITY
+          mkdir -p app/src/main/java/com/verity/keyboard
           cat > app/src/main/java/com/verity/keyboard/VerityIME.kt <<'EOF_VERITY'
           package com.verity.keyboard
 
+          import android.content.ClipboardManager
           import android.content.Context
+          import android.content.SharedPreferences
           import android.graphics.Canvas
           import android.graphics.Color
           import android.graphics.Paint
@@ -114,6 +126,7 @@ jobs:
           import android.os.Handler
           import android.os.Looper
           import android.text.InputType
+          import android.text.TextUtils
           import android.view.Gravity
           import android.view.HapticFeedbackConstants
           import android.view.KeyEvent
@@ -121,6 +134,7 @@ jobs:
           import android.view.View
           import android.view.inputmethod.EditorInfo
           import android.widget.LinearLayout
+          import android.widget.ScrollView
           import android.widget.TextView
 
           class SmileView(ctx: Context) : View(ctx) {
@@ -141,7 +155,6 @@ jobs:
 
           class VerityIME : InputMethodService() {
 
-              // ---- Verity: yellow smiley blob on Minecraft grass ----
               private val GRASS = 0xFF3E7A26.toInt()
               private val YELLOW = 0xFFFFE91F.toInt()
               private val YELLOW_DARK = 0xFFFFB800.toInt()
@@ -151,21 +164,49 @@ jobs:
               private val EN = listOf("qwertyuiop", "asdfghjkl", "zxcvbnm")
               private val RU = listOf("йцукенгшщзхъ", "фывапролджэ", "ячсмитьбю")
               private val SYM = listOf("1234567890", "@#$%&-+()/", "*\"':;!?_=")
+              private val EMOJI = ("😀 😃 😄 😁 😆 😅 😂 🤣 😊 😇 🙂 😉 😍 🥰 😘 😋 😜 🤪 😎 🤩 🥳 😏 😒 😞 " +
+                  "😔 😢 😭 😤 😡 🤬 😱 😨 🤔 🙄 😴 🤢 🥵 🥶 🤯 😷 👍 👎 👌 🤞 👏 🙏 💪 👀 " +
+                  "💖 💛 💚 💙 💜 🖤 💔 🔥 ✨ 🎉 💯 🍔 🍕 🍟 🍺 ☕ 🎮 ⚽ 🚀 🌈 ⭐ 🍋 🐥 😈").split(" ")
 
               private val handler = Handler(Looper.getMainLooper())
               private lateinit var root: LinearLayout
+              private lateinit var prefs: SharedPreferences
+              private lateinit var clipMgr: ClipboardManager
+              private val clips = ArrayList<String>()
+              private val learned = HashMap<String, Int>()
+              private val sugViews = ArrayList<TextView>()
+              private var sugs: List<String> = emptyList()
+              private var panel = 0        // 0 keys, 1 clipboard, 2 emoji
               private var letters = 0
               private var symbols = false
               private var shift = 0
               private var lastShiftTap = 0L
 
+              private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { readClip() }
+
               private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+              override fun onCreate() {
+                  super.onCreate()
+                  prefs = getSharedPreferences("verity", MODE_PRIVATE)
+                  clipMgr = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                  clipMgr.addPrimaryClipChangedListener(clipListener)
+                  prefs.getString("clips", "")?.split("\u0001")?.filter { it.isNotEmpty() }?.let { clips.addAll(it) }
+                  for ((k, v) in prefs.all) {
+                      if (k.startsWith("w_") && v is Int) learned[k.substring(2)] = v
+                  }
+              }
+
+              override fun onDestroy() {
+                  clipMgr.removePrimaryClipChangedListener(clipListener)
+                  super.onDestroy()
+              }
 
               override fun onCreateInputView(): View {
                   root = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       setBackgroundColor(GRASS)
-                      setPadding(dp(4), dp(2), dp(4), dp(8))
+                      setPadding(dp(4), dp(4), dp(4), dp(8))
                   }
                   render()
                   return root
@@ -173,26 +214,137 @@ jobs:
 
               override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
                   super.onStartInputView(info, restarting)
+                  panel = 0
+                  readClip()
                   val caps = currentInputConnection?.getCursorCapsMode(info?.inputType ?: 0) ?: 0
                   shift = if (caps != 0) 1 else 0
                   if (info != null && (info.inputType and InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_NUMBER) symbols = true
                   if (::root.isInitialized) render()
               }
 
+              override fun onUpdateSelection(oldSelStart: Int, oldSelEnd: Int, newSelStart: Int,
+                                             newSelEnd: Int, candidatesStart: Int, candidatesEnd: Int) {
+                  super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+                  if (!::root.isInitialized) return
+                  updateSuggestions()
+                  val ic = currentInputConnection ?: return
+                  val info = currentInputEditorInfo ?: return
+                  if (shift == 0 && ic.getCursorCapsMode(info.inputType) != 0) {
+                      shift = 1
+                      if (panel == 0) render()
+                  }
+              }
+
+              // ---------------- clipboard ----------------
+              private fun readClip() {
+                  try {
+                      val c = clipMgr.primaryClip ?: return
+                      if (c.itemCount == 0) return
+                      val t = c.getItemAt(0).coerceToText(this)?.toString() ?: return
+                      if (t.isBlank()) return
+                      if (clips.isNotEmpty() && clips[0] == t) return
+                      clips.remove(t)
+                      clips.add(0, t)
+                      while (clips.size > 30) clips.removeAt(clips.size - 1)
+                      saveClips()
+                      if (::root.isInitialized && panel == 1) render()
+                  } catch (e: Exception) { }
+              }
+
+              private fun saveClips() {
+                  prefs.edit().putString("clips", clips.joinToString("\u0001")).apply()
+              }
+
+              // ---------------- T9 / suggestions ----------------
+              private fun isPlain(): Boolean {
+                  val t = currentInputEditorInfo?.inputType ?: return false
+                  if ((t and InputType.TYPE_MASK_CLASS) != InputType.TYPE_CLASS_TEXT) return false
+                  val v = t and InputType.TYPE_MASK_VARIATION
+                  return v != InputType.TYPE_TEXT_VARIATION_PASSWORD &&
+                      v != InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD &&
+                      v != InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD &&
+                      v != InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS &&
+                      v != InputType.TYPE_TEXT_VARIATION_URI
+              }
+
+              private fun curWord(): String {
+                  val before = currentInputConnection?.getTextBeforeCursor(32, 0)?.toString() ?: return ""
+                  var i = before.length
+                  while (i > 0 && before[i - 1].isLetter()) i--
+                  return before.substring(i)
+              }
+
+              private fun learn(word: String) {
+                  if (word.length < 2 || !isPlain()) return
+                  val w = word.lowercase()
+                  val n = (learned[w] ?: 0) + 1
+                  learned[w] = n
+                  prefs.edit().putInt("w_$w", n).apply()
+              }
+
+              private fun cap(s: String, prefix: String): String {
+                  if (prefix.length > 1 && prefix.all { it.isUpperCase() }) return s.uppercase()
+                  if (prefix.isNotEmpty() && prefix[0].isUpperCase()) return s.replaceFirstChar { it.uppercase() }
+                  return s
+              }
+
+              private fun suggest(prefix: String): List<String> {
+                  if (prefix.isEmpty() || !isPlain()) return emptyList()
+                  val p = prefix.lowercase()
+                  val res = LinkedHashSet<String>()
+                  learned.entries.filter { it.key.startsWith(p) && it.key != p }
+                      .sortedByDescending { it.value }.take(2).forEach { res.add(it.key) }
+                  val dict = if (p[0] in 'а'..'я') Words.RU else Words.EN
+                  for (w in dict) {
+                      if (res.size >= 3) break
+                      if (w.startsWith(p) && w != p) res.add(w)
+                  }
+                  return res.map { cap(it, prefix) }
+              }
+
+              private fun updateSuggestions() {
+                  sugs = suggest(curWord())
+                  for (i in sugViews.indices) sugViews[i].text = sugs.getOrElse(i) { "" }
+              }
+
+              private fun pickSuggestion(i: Int) {
+                  val s = sugs.getOrNull(i) ?: return
+                  val ic = currentInputConnection ?: return
+                  val w = curWord()
+                  ic.deleteSurroundingText(w.length, 0)
+                  ic.commitText("$s ", 1)
+                  learn(s)
+                  if (shift == 1) { shift = 0; if (panel == 0) render() }
+                  updateSuggestions()
+              }
+
+              // ---------------- rendering ----------------
               private fun render() {
                   root.removeAllViews()
+                  sugViews.clear()
+                  root.addView(topBar())
+                  when (panel) {
+                      1 -> clipPanel()
+                      2 -> emojiPanel()
+                      else -> keysPanel()
+                  }
+                  updateSuggestions()
+              }
 
-                  root.addView(TextView(this).apply {
-                      text = if (letters == 0) "Verity :)" else "Верити :)"
-                      gravity = Gravity.CENTER
-                      textSize = 11f
-                      typeface = Typeface.DEFAULT_BOLD
-                      setTextColor(YELLOW)
-                      layoutParams = LinearLayout.LayoutParams(-1, dp(18))
-                  })
+              private fun topBar(): View {
+                  val v = mutableListOf<View>()
+                  v += small("😀", 1f) { panel = if (panel == 2) 0 else 2; render() }
+                  v += small("📋", 1f) { panel = if (panel == 1) 0 else 1; render() }
+                  for (i in 0..2) {
+                      val t = sugKey(i)
+                      sugViews.add(t)
+                      v += t
+                  }
+                  return row(v)
+              }
 
+              private fun keysPanel() {
                   val rows = if (symbols) SYM else if (letters == 0) EN else RU
-
                   for (i in 0..1) root.addView(row(rows[i].map { letterKey(it) }))
 
                   val r3 = mutableListOf<View>()
@@ -201,15 +353,88 @@ jobs:
                   r3 += key("⌫", 1.5f, repeat = true) { backspace() }
                   root.addView(row(r3))
 
-                  val bottom = listOf(
+                  root.addView(row(listOf(
                       key(if (symbols) (if (letters == 0) "ABC" else "АБВ") else "?123", 1.4f) { symbols = !symbols; render() },
                       key("🌐", 1.1f) { letters = 1 - letters; symbols = false; render() },
                       key(",", 1f) { commit(",") },
-                      smileKey(4.5f) { commit(" ") },
+                      smileKey(4.5f) { space() },
                       key(".", 1f) { commit(".") },
                       key("⏎", 1.5f, accent = true) { enter() }
-                  )
-                  root.addView(row(bottom))
+                  )))
+              }
+
+              private fun clipPanel() {
+                  root.addView(row(listOf(
+                      small("Все", 1.2f) { currentInputConnection?.performContextMenuAction(android.R.id.selectAll) },
+                      small("Копир", 1.5f) { currentInputConnection?.performContextMenuAction(android.R.id.copy) },
+                      small("Выр.", 1.2f) { currentInputConnection?.performContextMenuAction(android.R.id.cut) },
+                      small("Встав", 1.5f) { currentInputConnection?.performContextMenuAction(android.R.id.paste) },
+                      small("◀", 1f, repeat = true) { dpad(KeyEvent.KEYCODE_DPAD_LEFT) },
+                      small("▶", 1f, repeat = true) { dpad(KeyEvent.KEYCODE_DPAD_RIGHT) }
+                  )))
+
+                  val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                  if (clips.isEmpty()) {
+                      box.addView(TextView(this).apply {
+                          text = "Буфер пуст. Скопируй текст, и он появится здесь"
+                          setTextColor(YELLOW)
+                          gravity = Gravity.CENTER
+                          textSize = 14f
+                          setPadding(dp(8), dp(28), dp(8), dp(28))
+                      })
+                  }
+                  for (c in clips.take(15)) {
+                      box.addView(TextView(this).apply {
+                          text = c
+                          maxLines = 2
+                          ellipsize = TextUtils.TruncateAt.END
+                          textSize = 15f
+                          typeface = Typeface.DEFAULT_BOLD
+                          setTextColor(BLACK)
+                          background = bg(false)
+                          setPadding(dp(12), dp(8), dp(12), dp(8))
+                          layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) }
+                          setOnClickListener { currentInputConnection?.commitText(c, 1) }
+                          setOnLongClickListener { clips.remove(c); saveClips(); render(); true }
+                      })
+                  }
+                  root.addView(ScrollView(this).apply {
+                      addView(box)
+                      layoutParams = LinearLayout.LayoutParams(-1, dp(124))
+                  })
+
+                  root.addView(row(listOf(
+                      key(if (letters == 0) "ABC" else "АБВ", 1.5f) { panel = 0; render() },
+                      key("Очистить", 2.5f) { clips.clear(); saveClips(); render() },
+                      key("⌫", 1.5f, repeat = true) { backspace() }
+                  )))
+              }
+
+              private fun emojiPanel() {
+                  val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                  for (chunk in EMOJI.chunked(8)) {
+                      val items = chunk.map { e ->
+                          TextView(this).apply {
+                              text = e
+                              gravity = Gravity.CENTER
+                              textSize = 24f
+                              layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f)
+                              setOnClickListener { commit(e) }
+                          } as View
+                      } + List(8 - chunk.size) {
+                          View(this).apply { layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f) }
+                      }
+                      box.addView(row(items))
+                  }
+                  root.addView(ScrollView(this).apply {
+                      addView(box)
+                      layoutParams = LinearLayout.LayoutParams(-1, dp(150))
+                  })
+                  root.addView(row(listOf(
+                      key(if (letters == 0) "ABC" else "АБВ", 1.5f) { panel = 0; render() },
+                      smileKey(4.5f) { space() },
+                      key("⌫", 1.5f, repeat = true) { backspace() }
+                  )))
               }
 
               private fun row(views: List<View>) = LinearLayout(this).apply {
@@ -238,14 +463,18 @@ jobs:
                   }
               }
 
-              private fun params(weight: Float) = LinearLayout.LayoutParams(0, dp(48), weight).apply {
-                  setMargins(dp(3), dp(4), dp(3), dp(4))
+              private fun params(weight: Float, h: Int = 48) = LinearLayout.LayoutParams(0, dp(h), weight).apply {
+                  setMargins(dp(3), dp(3), dp(3), dp(3))
               }
 
               private fun attachTouch(v: View, repeat: Boolean, action: () -> Unit) {
                   val repeater = object : Runnable {
                       override fun run() { action(); handler.postDelayed(this, 45) }
                   }
+                  v.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                      override fun onViewAttachedToWindow(x: View) {}
+                      override fun onViewDetachedFromWindow(x: View) { handler.removeCallbacks(repeater) }
+                  })
                   v.setOnTouchListener { view, e ->
                       when (e.actionMasked) {
                           MotionEvent.ACTION_DOWN -> {
@@ -264,7 +493,7 @@ jobs:
               }
 
               private fun key(label: String, weight: Float, accent: Boolean = false,
-                              repeat: Boolean = false, action: () -> Unit): View {
+                              repeat: Boolean = false, h: Int = 48, action: () -> Unit): View {
                   val tv = TextView(this).apply {
                       text = label
                       gravity = Gravity.CENTER
@@ -272,9 +501,28 @@ jobs:
                       typeface = Typeface.DEFAULT_BOLD
                       setTextColor(BLACK)
                       background = bg(accent)
-                      layoutParams = params(weight)
+                      layoutParams = params(weight, h)
                   }
                   attachTouch(tv, repeat, action)
+                  return tv
+              }
+
+              private fun small(label: String, weight: Float, repeat: Boolean = false, action: () -> Unit): View =
+                  key(label, weight, repeat = repeat, h = 40, action = action)
+
+              private fun sugKey(i: Int): TextView {
+                  val tv = TextView(this).apply {
+                      gravity = Gravity.CENTER
+                      textSize = 15f
+                      typeface = Typeface.DEFAULT_BOLD
+                      setTextColor(BLACK)
+                      maxLines = 1
+                      ellipsize = TextUtils.TruncateAt.END
+                      background = bg(i == 0)
+                      layoutParams = params(2f, 40)
+                      setPadding(dp(4), 0, dp(4), 0)
+                  }
+                  attachTouch(tv, false) { pickSuggestion(i) }
                   return tv
               }
 
@@ -287,12 +535,35 @@ jobs:
                   return v
               }
 
-              private fun commit(s: String) { currentInputConnection?.commitText(s, 1) }
+              // ---------------- input actions ----------------
+              private fun commit(s: String) {
+                  if (s.length == 1 && " ,.!?;:".contains(s)) learn(curWord())
+                  currentInputConnection?.commitText(s, 1)
+              }
+
+              private fun space() {
+                  val ic = currentInputConnection ?: return
+                  val before = ic.getTextBeforeCursor(2, 0)?.toString() ?: ""
+                  if (isPlain() && before.length == 2 && before[1] == ' ' && before[0].isLetterOrDigit()) {
+                      ic.deleteSurroundingText(1, 0)
+                      ic.commitText(". ", 1)
+                      shift = 1
+                      if (panel == 0) render()
+                  } else {
+                      commit(" ")
+                  }
+              }
 
               private fun backspace() {
                   val ic = currentInputConnection ?: return
                   val sel = ic.getSelectedText(0)
                   if (sel.isNullOrEmpty()) ic.deleteSurroundingText(1, 0) else ic.commitText("", 1)
+              }
+
+              private fun dpad(code: Int) {
+                  val ic = currentInputConnection ?: return
+                  ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+                  ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
               }
 
               private fun onShift() {
@@ -309,8 +580,7 @@ jobs:
                   val multiline = ((info?.inputType ?: 0) and InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0
                   val noAction = ((info?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
                   if (multiline || noAction || action == EditorInfo.IME_ACTION_NONE || action == EditorInfo.IME_ACTION_UNSPECIFIED) {
-                      ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
-                      ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+                      dpad(KeyEvent.KEYCODE_ENTER)
                   } else ic.performEditorAction(action)
               }
           }
@@ -320,4 +590,3 @@ jobs:
         with:
           name: Verity-APK
           path: app/build/outputs/apk/debug/*.apk
-          
